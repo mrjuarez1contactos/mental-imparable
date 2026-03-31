@@ -1,0 +1,61 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Stores user performance metrics and profile information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Unique user ID from Firebase Auth." },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "streak": { "type": "integer", "description": "Current daily streak." },
+        "mentalScore": { "type": "integer", "description": "Mental performance percentage." },
+        "sessionsCount": { "type": "integer", "description": "Total sessions completed." },
+        "level": { "type": "string", "description": "User level (e.g., Elite)." },
+        "lastActive": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "streak", "mentalScore", "sessionsCount", "level"]
+    },
+    "Session": {
+      "title": "Session",
+      "description": "A mental training session (audio or reading).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string", "enum": ["Foco", "Energía", "Calma", "Rendimiento"] },
+        "duration": { "type": "integer", "description": "Duration in minutes." },
+        "type": { "type": "string", "enum": ["audio", "reading"] },
+        "contentUrl": { "type": "string" },
+        "imageUrl": { "type": "string" }
+      },
+      "required": ["id", "title", "category", "duration", "type"]
+    },
+    "UserProgress": {
+      "title": "User Progress",
+      "description": "Tracks completed sessions for a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "completedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": "UserProfile",
+      "description": "User profile data."
+    },
+    "/sessions/{sessionId}": {
+      "schema": "Session",
+      "description": "Available mental training sessions."
+    },
+    "/users/{uid}/progress/{progressId}": {
+      "schema": "UserProgress",
+      "description": "History of completed sessions for a user."
+    }
+  }
+}

@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {uid}
+    // Fields:
+    //   - uid: string (required)
+    //   - displayName: string (optional)
+    //   - photoURL: string (optional)
+    //   - streak: number (required)
+    //   - mentalScore: number (required)
+    //   - sessionsCount: number (required)
+    //   - level: string (required)
+    //   - lastActive: timestamp (optional)
+    //
+    // Collection: sessions
+    // Document ID: {sessionId}
+    // Fields:
+    //   - id: string (required)
+    //   - title: string (required)
+    //   - description: string (optional)
+    //   - category: string (required, enum: Foco, Energía, Calma, Rendimiento)
+    //   - duration: number (required)
+    //   - type: string (required, enum: audio, reading)
+    //   - contentUrl: string (optional)
+    //   - imageUrl: string (optional)
+    //
+    // Collection: users/{uid}/progress
+    // Document ID: {progressId}
+    // Fields:
+    //   - userId: string (required)
+    //   - sessionId: string (required)
+    //   - completedAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "pc001virtjuam@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(['uid', 'streak', 'mentalScore', 'sessionsCount', 'level']) &&
+             data.uid is string && data.uid.size() > 0 && data.uid.size() < 128 &&
+             data.streak is number && data.streak >= 0 &&
+             data.mentalScore is number && data.mentalScore >= 0 && data.mentalScore <= 100 &&
+             data.sessionsCount is number && data.sessionsCount >= 0 &&
+             data.level is string && data.level.size() > 0 && data.level.size() < 50;
+    }
+
+    function isValidSession(data) {
+      return hasRequiredFields(['id', 'title', 'category', 'duration', 'type']) &&
+             data.id is string && data.id.size() > 0 &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.category in ['Foco', 'Energía', 'Calma', 'Rendimiento'] &&
+             data.duration is number && data.duration > 0 &&
+             data.type in ['audio', 'reading'];
+    }
+
+    function isValidProgress(data) {
+      return hasRequiredFields(['userId', 'sessionId', 'completedAt']) &&
+             data.userId == request.auth.uid &&
+             data.sessionId is string &&
+             data.completedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) && isValidUser(request.resource.data) && (!('role' in request.resource.data) || request.resource.data.role == 'user');
+      allow update: if isOwner(uid) && isValidUser(request.resource.data) && (request.resource.data.role == resource.data.role) || isAdmin();
+      
+      match /progress/{progressId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid) && isValidProgress(request.resource.data);
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /sessions/{sessionId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAdmin() && isValidSession(request.resource.data);
+    }
+
+    match /test/connection {
+      allow read: if true;
+    }
+  }
+}
