@@ -7,15 +7,16 @@ import {
   doc, 
   getDoc, 
   getDocs,
-  setDoc, 
+  setDoc,
+  deleteDoc,
   collection, 
   onSnapshot, 
   query, 
-  where, 
   orderBy, 
   limit,
   serverTimestamp
 } from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { 
   Menu, 
   User as UserIcon, 
@@ -26,8 +27,6 @@ import {
   X, 
   Activity, 
   Pause, 
-  SkipForward, 
-  SkipBack,
   Bell,
   Quote,
   Zap,
@@ -35,11 +34,14 @@ import {
   Shield,
   Trophy,
   Leaf,
-  ChevronRight
+  Settings,
+  LogOut,
+  Trash2,
+  Upload
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
-import { auth, db, signIn, logOut, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, storage, signIn, logOut, handleFirestoreError, OperationType } from './firebase';
 import { UserProfile, Session, UserProgress } from './types';
 import { INITIAL_SESSIONS, BREATHING_TECHNIQUE } from './constants';
 import { cn } from './lib/utils';
@@ -134,44 +136,33 @@ const SOSModal = () => {
 
 const AudioPlayer = () => {
   const { activeSession, isPlaying, setIsPlaying, setActiveSession } = useApp();
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const [progress, setProgress] = useState(0);
 
+  // Cuando cambia la sesión, carga el nuevo audio
   useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
     if (activeSession?.type === 'audio' && activeSession.contentUrl) {
-      if (!audioRef.current) {
-        audioRef.current = new Audio();
-      }
-      
-      const audio = audioRef.current;
       audio.src = activeSession.contentUrl;
       audio.load();
-      
-      const updateProgress = () => {
-        if (audio.duration) {
-          setProgress((audio.currentTime / audio.duration) * 100);
-        }
-      };
-      
-      audio.addEventListener('timeupdate', updateProgress);
-      if (isPlaying) {
-        audio.play().catch(err => {
-          console.error("Audio playback error:", err);
-          setIsPlaying(false);
-        });
-      }
-      
-      return () => {
-        audio.removeEventListener('timeupdate', updateProgress);
-        audio.pause();
-      };
+    } else {
+      audio.pause();
+      audio.src = '';
     }
-  }, [activeSession]);
+  }, [activeSession?.contentUrl]);
 
+  // Controla play/pause
   useEffect(() => {
-    if (audioRef.current) {
-      if (isPlaying) audioRef.current.play().catch(console.error);
-      else audioRef.current.pause();
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (isPlaying) {
+      audio.play().catch(err => {
+        console.error("Error al reproducir:", err);
+        setIsPlaying(false);
+      });
+    } else {
+      audio.pause();
     }
   }, [isPlaying]);
 
@@ -183,6 +174,17 @@ const AudioPlayer = () => {
       animate={{ y: 0 }}
       className="fixed bottom-24 left-6 right-6 z-50 bg-surface-container-high border border-outline-variant/20 p-4 flex items-center gap-4 shadow-2xl md:left-auto md:right-6 md:w-96"
     >
+      {/* Elemento audio real en el DOM */}
+      <audio
+        ref={audioRef}
+        onTimeUpdate={(e) => {
+          const el = e.currentTarget;
+          if (el.duration) setProgress((el.currentTime / el.duration) * 100);
+        }}
+        onEnded={() => setIsPlaying(false)}
+        onError={(e) => console.error("Audio error:", e.currentTarget.error)}
+      />
+
       <div className="w-12 h-12 bg-surface-container-highest flex-shrink-0 overflow-hidden">
         {activeSession.imageUrl ? (
           <img src={activeSession.imageUrl} className="w-full h-full object-cover" alt="" />
@@ -204,7 +206,7 @@ const AudioPlayer = () => {
         <button onClick={() => setIsPlaying(!isPlaying)} className="text-primary cursor-pointer">
           {isPlaying ? <Pause size={24} /> : <Play size={24} fill="currentColor" />}
         </button>
-        <button onClick={() => setActiveSession(null)} className="text-on-surface-variant cursor-pointer">
+        <button onClick={() => { setActiveSession(null); setIsPlaying(false); }} className="text-on-surface-variant cursor-pointer">
           <X size={20} />
         </button>
       </div>
@@ -228,7 +230,10 @@ const SessionCard = ({ session }: { session: Session }) => {
         {session.category === 'Energía' && <Zap className="text-primary" size={32} />}
         {session.category === 'Calma' && <Leaf className="text-primary" size={32} />}
         {session.category === 'Rendimiento' && <Shield className="text-primary" size={32} />}
-        <span className="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">{session.type} • {session.duration} min</span>
+        <span className="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">
+          {session.type} • {session.duration} min
+          {session.isPremium && <span className="ml-2 text-primary">★ Premium</span>}
+        </span>
       </div>
       <div>
         <h5 className="font-headline font-bold text-lg mb-1 group-hover:text-primary transition-colors">{session.title}</h5>
@@ -422,6 +427,201 @@ const DashboardScreen = () => {
   );
 };
 
+// --- Admin Screen ---
+
+const AdminScreen = () => {
+  const { sessions } = useApp();
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<'Foco' | 'Energía' | 'Calma' | 'Rendimiento'>('Foco');
+  const [duration, setDuration] = useState('');
+  const [isPremium, setIsPremium] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [message, setMessage] = useState('');
+
+  const handleSubmit = async () => {
+    if (!title || !audioFile || !duration) {
+      setMessage('❌ Título, duración y archivo de audio son obligatorios.');
+      return;
+    }
+    setUploading(true);
+    setMessage('');
+    try {
+      const id = title.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+      const storageRef = ref(storage, `sessions/${id}.mp3`);
+      await uploadBytes(storageRef, audioFile);
+      const contentUrl = await getDownloadURL(storageRef);
+      await setDoc(doc(db, 'sessions', id), {
+        id,
+        title,
+        description,
+        category,
+        duration: Number(duration),
+        isPremium,
+        imageUrl,
+        contentUrl,
+        type: 'audio',
+      });
+      setMessage('✅ Audio subido correctamente.');
+      setTitle(''); setDescription(''); setDuration('');
+      setImageUrl(''); setAudioFile(null); setIsPremium(false);
+    } catch (e) {
+      console.error(e);
+      setMessage('❌ Error al subir. Revisa la consola.');
+    }
+    setUploading(false);
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('¿Eliminar esta sesión?')) return;
+    try {
+      await deleteDoc(doc(db, 'sessions', id));
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  return (
+    <div className="space-y-12">
+      <header className="space-y-2">
+        <span className="font-label text-primary text-[10px] uppercase tracking-[0.3em]">Panel Admin</span>
+        <h2 className="font-headline text-4xl font-extrabold tracking-tighter">Gestión de Audios</h2>
+        <div className="h-1 w-12 bg-primary" />
+      </header>
+
+      {/* Formulario subir audio */}
+      <section className="bg-surface-container-low p-8 space-y-6 border border-outline-variant/20">
+        <h3 className="font-headline text-xl font-bold flex items-center gap-2">
+          <Upload size={20} className="text-primary" /> Subir Nuevo Audio
+        </h3>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1">
+            <label className="text-[10px] uppercase tracking-widest text-on-surface-variant">Título *</label>
+            <input
+              type="text"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              placeholder="Ej: Foco Total"
+              className="w-full bg-surface-container-high border border-outline-variant/30 px-4 py-3 text-sm text-on-surface focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] uppercase tracking-widest text-on-surface-variant">Duración (minutos) *</label>
+            <input
+              type="number"
+              value={duration}
+              onChange={e => setDuration(e.target.value)}
+              placeholder="Ej: 10"
+              className="w-full bg-surface-container-high border border-outline-variant/30 px-4 py-3 text-sm text-on-surface focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="space-y-1 md:col-span-2">
+            <label className="text-[10px] uppercase tracking-widest text-on-surface-variant">Descripción</label>
+            <textarea
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+              placeholder="Describe brevemente esta sesión..."
+              rows={3}
+              className="w-full bg-surface-container-high border border-outline-variant/30 px-4 py-3 text-sm text-on-surface focus:outline-none focus:border-primary resize-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] uppercase tracking-widest text-on-surface-variant">Categoría</label>
+            <select
+              value={category}
+              onChange={e => setCategory(e.target.value as any)}
+              className="w-full bg-surface-container-high border border-outline-variant/30 px-4 py-3 text-sm text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="Foco">Foco</option>
+              <option value="Energía">Energía</option>
+              <option value="Calma">Calma</option>
+              <option value="Rendimiento">Rendimiento</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] uppercase tracking-widest text-on-surface-variant">URL de Imagen (opcional)</label>
+            <input
+              type="text"
+              value={imageUrl}
+              onChange={e => setImageUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full bg-surface-container-high border border-outline-variant/30 px-4 py-3 text-sm text-on-surface focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="space-y-1 md:col-span-2">
+            <label className="text-[10px] uppercase tracking-widest text-on-surface-variant">Archivo de Audio (.mp3) *</label>
+            <input
+              type="file"
+              accept=".mp3,audio/mpeg"
+              onChange={e => setAudioFile(e.target.files?.[0] || null)}
+              className="w-full bg-surface-container-high border border-outline-variant/30 px-4 py-3 text-sm text-on-surface-variant focus:outline-none focus:border-primary file:mr-4 file:py-1 file:px-4 file:border-0 file:bg-primary file:text-on-primary file:text-xs file:font-bold file:uppercase file:cursor-pointer"
+            />
+            {audioFile && <p className="text-xs text-primary mt-1">✓ {audioFile.name}</p>}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              id="isPremium"
+              checked={isPremium}
+              onChange={e => setIsPremium(e.target.checked)}
+              className="w-4 h-4 accent-primary cursor-pointer"
+            />
+            <label htmlFor="isPremium" className="text-sm text-on-surface-variant cursor-pointer">
+              Contenido Premium ★
+            </label>
+          </div>
+        </div>
+
+        {message && (
+          <p className={cn("text-sm font-medium", message.startsWith('✅') ? 'text-green-400' : 'text-red-400')}>
+            {message}
+          </p>
+        )}
+
+        <Button
+          onClick={handleSubmit}
+          disabled={uploading}
+          className="power-gradient text-on-primary py-4 px-10"
+        >
+          {uploading ? 'Subiendo...' : 'Subir Audio'}
+        </Button>
+      </section>
+
+      {/* Lista de sesiones existentes */}
+      <section className="space-y-4">
+        <h3 className="font-headline text-xl font-bold">Sesiones Existentes ({sessions.length})</h3>
+        <div className="space-y-2">
+          {sessions.map(s => (
+            <div key={s.id} className="flex items-center justify-between bg-surface-container-low p-4 border border-outline-variant/20">
+              <div className="space-y-0.5">
+                <p className="text-sm font-bold">{s.title}</p>
+                <p className="text-[10px] text-on-surface-variant uppercase tracking-widest">
+                  {s.category} • {s.duration} min {s.isPremium && '• ★ Premium'}
+                </p>
+              </div>
+              <button
+                onClick={() => handleDelete(s.id)}
+                className="text-red-400 hover:text-red-300 transition-colors cursor-pointer p-2"
+              >
+                <Trash2 size={18} />
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+};
+
 // --- Main App ---
 
 const AppProvider = ({ children }: { children: React.ReactNode }) => {
@@ -441,7 +641,17 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
         try {
           const snap = await getDoc(userDoc);
           if (snap.exists()) {
-            setProfile(snap.data() as UserProfile);
+            const data = snap.data();
+            setProfile({
+              uid: data.uid,
+              displayName: data.displayName || 'Guerrero',
+              photoURL: data.photoURL || '',
+              streak: data.streak ?? 1,
+              mentalScore: data.mentalScore ?? 50,
+              sessionsCount: data.sessionsCount ?? 0,
+              level: data.level || 'Iniciado',
+              role: data.role ?? 'user',
+            });
           } else {
             const newProfile: UserProfile = {
               uid: u.uid,
@@ -450,7 +660,8 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
               streak: 1,
               mentalScore: 50,
               sessionsCount: 0,
-              level: 'Iniciado'
+              level: 'Iniciado',
+              role: 'user',
             };
             await setDoc(userDoc, newProfile);
             setProfile(newProfile);
@@ -473,14 +684,12 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
         const snap = await getDocs(q);
         
         if (snap.empty) {
-          // Seed sequentially to avoid race conditions
           for (const s of INITIAL_SESSIONS) {
             await setDoc(doc(db, 'sessions', s.id), s);
           }
         }
 
-        // Now start listening
-        const fullQuery = query(collection(db, 'sessions'), orderBy('title'), limit(10));
+        const fullQuery = query(collection(db, 'sessions'), orderBy('title'), limit(20));
         const unsub = onSnapshot(fullQuery, (snapshot) => {
           if (!snapshot.empty) {
             const data = snapshot.docs.map(d => d.data() as Session);
@@ -514,7 +723,8 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
 
 const Layout = () => {
   const { user, loading, profile, activeSession, setActiveSession, isPlaying, setIsPlaying } = useApp();
-  const [activeTab, setActiveTab] = useState<'home' | 'library' | 'dashboard'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'library' | 'dashboard' | 'admin'>('home');
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   if (loading) return (
     <div className="min-h-screen flex items-center justify-center bg-surface">
@@ -542,10 +752,85 @@ const Layout = () => {
     </div>
   );
 
+  const navItems = [
+    { id: 'home', icon: <HomeIcon size={20} />, label: '🏠 Inicio' },
+    { id: 'library', icon: <LibraryIcon size={20} />, label: '📚 Library' },
+    { id: 'dashboard', icon: <LayoutDashboard size={20} />, label: '📊 Dashboard' },
+    ...(profile?.role === 'admin' ? [{ id: 'admin', icon: <Settings size={20} />, label: '🔐 Panel Admin' }] : []),
+  ];
+
   return (
     <div className="min-h-screen pb-32">
+
+      {/* Drawer lateral */}
+      <AnimatePresence>
+        {drawerOpen && (
+          <>
+            {/* Overlay */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setDrawerOpen(false)}
+              className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm"
+            />
+            {/* Drawer */}
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'tween', duration: 0.25 }}
+              className="fixed top-0 left-0 h-full w-72 z-[70] bg-surface border-r border-outline-variant/20 flex flex-col p-6 gap-2"
+            >
+              {/* Usuario */}
+              <div className="flex items-center gap-3 pb-6 mb-4 border-b border-outline-variant/20">
+                <div className="w-12 h-12 rounded-full overflow-hidden border-2 border-primary/50 flex-shrink-0">
+                  {profile?.photoURL
+                    ? <img src={profile.photoURL} alt="" className="w-full h-full object-cover" />
+                    : <UserIcon className="text-primary p-2" />}
+                </div>
+                <div>
+                  <p className="font-bold text-sm">{profile?.displayName}</p>
+                  <p className="text-xs text-primary uppercase tracking-widest">{profile?.level}</p>
+                </div>
+              </div>
+
+              {/* Opciones de navegación */}
+              {navItems.map(item => (
+                <button
+                  key={item.id}
+                  onClick={() => { setActiveTab(item.id as any); setDrawerOpen(false); }}
+                  className={cn(
+                    "flex items-center gap-3 text-left text-sm font-semibold py-3 px-4 transition-all cursor-pointer",
+                    activeTab === item.id
+                      ? "text-primary bg-primary/10 border-l-2 border-primary"
+                      : "text-on-surface-variant hover:text-primary hover:bg-surface-container-high"
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+
+              {/* Cerrar sesión */}
+              <div className="mt-auto pt-4 border-t border-outline-variant/20">
+                <button
+                  onClick={() => { logOut(); setDrawerOpen(false); }}
+                  className="flex items-center gap-3 text-left text-sm text-on-surface-variant hover:text-red-400 transition-colors cursor-pointer py-3 px-4 w-full"
+                >
+                  <LogOut size={16} />
+                  Cerrar sesión
+                </button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Header */}
       <header className="fixed top-0 left-0 w-full z-50 flex justify-between items-center px-6 h-16 bg-surface/80 backdrop-blur-md border-b border-outline-variant/10">
-        <Menu className="text-primary cursor-pointer" />
+        <button onClick={() => setDrawerOpen(true)} className="cursor-pointer">
+          <Menu className="text-primary" />
+        </button>
         <div className="flex items-center gap-2">
           <h1 className="font-headline font-bold tracking-widest text-primary uppercase text-sm flex items-center gap-1">
             MENTAL 
@@ -565,14 +850,12 @@ const Layout = () => {
               <button 
                 onClick={() => setIsPlaying(!isPlaying)} 
                 className="text-primary hover:scale-110 transition-transform cursor-pointer"
-                title={isPlaying ? "Pausar" : "Reproducir"}
               >
                 {isPlaying ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}
               </button>
               <button 
-                onClick={() => setActiveSession(null)} 
-                className="text-on-surface-variant hover:text-destructive transition-colors cursor-pointer"
-                title="Cerrar audio"
+                onClick={() => { setActiveSession(null); setIsPlaying(false); }}
+                className="text-on-surface-variant hover:text-red-400 transition-colors cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -581,20 +864,23 @@ const Layout = () => {
         </div>
         <div className="flex items-center gap-4">
           <Bell size={20} className="text-on-surface-variant" />
-          <div onClick={logOut} className="w-8 h-8 rounded-full border border-primary/50 overflow-hidden cursor-pointer">
+          <div onClick={() => setDrawerOpen(true)} className="w-8 h-8 rounded-full border border-primary/50 overflow-hidden cursor-pointer">
             {profile?.photoURL ? <img src={profile.photoURL} alt="" /> : <UserIcon className="text-primary p-1" />}
           </div>
         </div>
       </header>
 
+      {/* Main content */}
       <main className="pt-24 px-6 max-w-5xl mx-auto min-h-[60vh]">
         <div className="transition-all duration-300">
           {activeTab === 'home' && <HomeScreen />}
           {activeTab === 'library' && <LibraryScreen />}
           {activeTab === 'dashboard' && <DashboardScreen />}
+          {activeTab === 'admin' && profile?.role === 'admin' && <AdminScreen />}
         </div>
       </main>
 
+      {/* Bottom nav */}
       <nav className="fixed bottom-0 left-0 w-full flex justify-around items-center h-20 bg-surface border-t border-outline-variant/10 z-50">
         {[
           { id: 'home', icon: <HomeIcon />, label: 'Home' },
