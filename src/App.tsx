@@ -41,7 +41,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
-import { auth, db, storageTest, signIn, logOut, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, storage, signIn, logOut, handleFirestoreError, OperationType } from './firebase';
 import { UserProfile, Session, UserProgress } from './types';
 import { INITIAL_SESSIONS, BREATHING_TECHNIQUE } from './constants';
 import { cn } from './lib/utils';
