@@ -14,11 +14,12 @@ export interface Session {
   id: string;
   title: string;
   description?: string;
-  category: 'Foco' | 'Energía' | 'Calma' | 'Rendimiento';
+  category: 'Foco' | 'Energía' | 'Calma' | 'Rendimiento' | 'Autoestima' | 'Ansiedad' | 'Abundancia' | 'Sueño';
   duration: number;
   type: 'audio' | 'reading';
   contentUrl?: string;
   imageUrl?: string;
+  isPremium?: boolean;
 }
 
 export interface UserProgress {
